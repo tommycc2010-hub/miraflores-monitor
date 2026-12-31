@@ -7,11 +7,14 @@ POST /datos  acepta una lectura del sensor. Requiere la cabecera
 """
 
 import hmac
+import json
 import logging
 import os
+import urllib.error
+import urllib.request
 from typing import Any
 
-from flask import Flask, Response, jsonify, request, send_file
+from flask import Flask, Response, jsonify, request, send_file, stream_with_context
 from flask_cors import CORS
 
 logging.basicConfig(level=logging.INFO)
@@ -21,6 +24,8 @@ app = Flask(__name__)
 CORS(app)
 
 API_TOKEN = os.environ.get("API_TOKEN", "")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://192.168.78.235:11434").rstrip("/")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:1.5b")
 
 NIVELES_VALIDOS = frozenset({"ALTO", "BAJO"})
 
@@ -105,6 +110,61 @@ def recibir_datos() -> tuple[Response, int]:
 @app.route("/datos", methods=["GET"])
 def enviar_datos() -> Response:
     return jsonify(datos)
+
+
+@app.route("/api/ia", methods=["POST"])
+def consultar_ia() -> Response | tuple[Response, int]:
+    """Consulta directamente a Qwen en Ollama (Raspberry Pi 4B) con la lectura viva."""
+    payload = request.get_json(silent=True) or {}
+    pregunta = str(payload.get("pregunta", "")).strip()
+    if not pregunta:
+        return error("La pregunta no puede estar vacia", 400)
+
+    lectura = payload.get("lectura") or datos
+    sistema = (
+        "Eres el asistente comunitario de la quebrada Miraflores (La Estrella, Antioquia). "
+        "Responde en español, claro, amable y conciso, usando UNICAMENTE los datos actuales de la lectura provista. "
+        "Rangos saludables: pH 6.5-8.5, turbidez < 50 NTU (critica > 200), oxigeno >= 7 mg/L (critico < 5), "
+        "TDS < 600 ppm (critico > 900), temperatura 10-25 C, conductividad < 800 uS/cm.\n\n"
+        f"LECTURA ACTUAL DE LA QUEBRADA:\n{json.dumps(lectura, ensure_ascii=False)}"
+    )
+    cuerpo = json.dumps({
+        "model": OLLAMA_MODEL,
+        "stream": True,
+        "messages": [
+            {"role": "system", "content": sistema},
+            {"role": "user", "content": pregunta},
+        ],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{OLLAMA_URL}/api/chat",
+        data=cuerpo,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        upstream = urllib.request.urlopen(req, timeout=120)
+    except urllib.error.URLError as exc:
+        logger.warning("No se pudo conectar con Ollama en la Pi (%s): %s", OLLAMA_URL, exc)
+        return error(f"No se pudo conectar con Qwen en la Raspberry Pi ({OLLAMA_URL})", 502)
+
+    def generar():
+        try:
+            for line in upstream:
+                if not line.strip():
+                    continue
+                try:
+                    chunk = json.loads(line.decode("utf-8"))
+                    txt = chunk.get("message", {}).get("content", "")
+                    if txt:
+                        yield txt
+                except json.JSONDecodeError:
+                    continue
+        finally:
+            upstream.close()
+
+    return Response(stream_with_context(generar()), content_type="text/plain; charset=utf-8")
 
 
 if __name__ == "__main__":
