@@ -1,3 +1,3 @@
 timeout = 120
-workers = 2
-threads = 4
+workers = 1
+threads = 8

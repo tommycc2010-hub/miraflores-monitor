@@ -10,6 +10,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 from typing import Any
@@ -26,6 +27,19 @@ CORS(app)
 API_TOKEN = os.environ.get("API_TOKEN", "")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://192.168.78.235:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:1.5b")
+TUNNEL_URL_RE = re.compile(r"^https://[a-z0-9-]+\.trycloudflare\.com$")
+PI_URL_FILE = "/tmp/miraflores_ollama_url.txt"
+
+
+def obtener_ollama_url() -> str:
+    try:
+        with open(PI_URL_FILE, encoding="utf-8") as f:
+            u = f.read().strip().rstrip("/")
+            if u:
+                return u
+    except OSError:
+        pass
+    return OLLAMA_URL
 
 NIVELES_VALIDOS = frozenset({"ALTO", "BAJO"})
 
@@ -112,6 +126,28 @@ def enviar_datos() -> Response:
     return jsonify(datos)
 
 
+@app.route("/api/registrar-pi", methods=["POST"])
+def registrar_pi() -> tuple[Response, int]:
+    """Permite a la Raspberry Pi registrar automaticamente su URL actual de Cloudflare Tunnel."""
+    global OLLAMA_URL
+    if not API_TOKEN:
+        return error("Servidor sin token configurado", 503)
+    if not token_valido(request.headers.get("Authorization", "")):
+        return error("No autorizado", 401)
+    payload = request.get_json(silent=True) or {}
+    nueva_url = str(payload.get("url", "")).strip().rstrip("/")
+    if not TUNNEL_URL_RE.match(nueva_url):
+        return error("URL de tunel invalida", 400)
+    OLLAMA_URL = nueva_url
+    try:
+        with open(PI_URL_FILE, "w", encoding="utf-8") as f:
+            f.write(nueva_url)
+    except OSError:
+        pass
+    logger.info("URL de Raspberry Pi actualizada automaticamente: %s", OLLAMA_URL)
+    return jsonify({"status": "ok", "ollama_url": OLLAMA_URL}), 200
+
+
 @app.route("/api/ia", methods=["POST"])
 def consultar_ia() -> Response | tuple[Response, int]:
     """Consulta directamente a Qwen en Ollama (Raspberry Pi 4B) con la lectura viva."""
@@ -137,8 +173,9 @@ def consultar_ia() -> Response | tuple[Response, int]:
             {"role": "user", "content": pregunta},
         ],
     }).encode("utf-8")
+    destino = obtener_ollama_url()
     req = urllib.request.Request(
-        f"{OLLAMA_URL}/api/chat",
+        f"{destino}/api/chat",
         data=cuerpo,
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -147,8 +184,8 @@ def consultar_ia() -> Response | tuple[Response, int]:
     try:
         upstream = urllib.request.urlopen(req, timeout=120)
     except urllib.error.URLError as exc:
-        logger.warning("No se pudo conectar con Ollama en la Pi (%s): %s", OLLAMA_URL, exc)
-        return error(f"No se pudo conectar con Qwen en la Raspberry Pi ({OLLAMA_URL})", 502)
+        logger.warning("No se pudo conectar con Ollama en la Pi (%s): %s", destino, exc)
+        return error(f"No se pudo conectar con Qwen en la Raspberry Pi ({destino})", 502)
 
     def generar():
         try:
