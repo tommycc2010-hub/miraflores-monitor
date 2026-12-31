@@ -122,15 +122,16 @@ def consultar_ia() -> Response | tuple[Response, int]:
 
     lectura = payload.get("lectura") or datos
     sistema = (
-        "Eres el asistente comunitario de la quebrada Miraflores (La Estrella, Antioquia). "
-        "Responde en español, claro, amable y conciso, usando UNICAMENTE los datos actuales de la lectura provista. "
-        "Rangos saludables: pH 6.5-8.5, turbidez < 50 NTU (critica > 200), oxigeno >= 7 mg/L (critico < 5), "
-        "TDS < 600 ppm (critico > 900), temperatura 10-25 C, conductividad < 800 uS/cm.\n\n"
-        f"LECTURA ACTUAL DE LA QUEBRADA:\n{json.dumps(lectura, ensure_ascii=False)}"
+        "Eres el asistente de la quebrada Miraflores (La Estrella, Antioquia). "
+        "Responde en español, claro y breve (máximo 4 líneas), usando SOLO estos datos actuales. "
+        "Rangos sanos: pH 6.5-8.5, turbidez <50 NTU, oxígeno >=7 mg/L, TDS <600 ppm, temp 10-25°C.\n"
+        f"Datos: {json.dumps(lectura, ensure_ascii=False)}"
     )
     cuerpo = json.dumps({
         "model": OLLAMA_MODEL,
         "stream": True,
+        "keep_alive": "30m",
+        "options": {"num_ctx": 1024, "num_predict": 220},
         "messages": [
             {"role": "system", "content": sistema},
             {"role": "user", "content": pregunta},
